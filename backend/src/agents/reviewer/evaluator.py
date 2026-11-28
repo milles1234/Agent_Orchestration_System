@@ -75,6 +75,15 @@ class ReviewerEvaluator:
 
         review_output = self.evaluate_input(review_input)
 
+        # Enforce low confidence escalation threshold
+        threshold = getattr(state, "min_confidence_threshold", self.min_pass_score)
+        if review_output.confidence_score < threshold and review_output.status == "approved":
+            review_output.status = "escalate"
+            review_output.feedback = (
+                f"Confidence score {review_output.confidence_score:.2f} is below threshold {threshold:.2f}. "
+                "Routing to human escalation."
+            )
+
         # Log errors or warnings if rejected
         error_updates = list(state.error_log)
         if review_output.status == "rejected":

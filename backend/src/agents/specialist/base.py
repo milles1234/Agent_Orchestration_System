@@ -55,6 +55,7 @@ class BaseSpecialistAgent(ABC):
         inputs: Dict[str, Any],
         subtask_id: str = "",
         reviewer_feedback: Optional[str] = None,
+        retry_approach: Optional[str] = None,
     ) -> SpecialistOutput:
         """Execute the subtask using domain LLM and domain-specific tools."""
         from langchain_core.prompts import ChatPromptTemplate
@@ -69,6 +70,12 @@ class BaseSpecialistAgent(ABC):
                 "\nPREVIOUS REVIEW FEEDBACK TO ADDRESS:\n"
                 f"{reviewer_feedback}\n"
                 "Please address this feedback directly in your output.\n"
+            )
+        if retry_approach:
+            human_template += (
+                "\nALTERNATIVE EXECUTION STRATEGY / APPROACH:\n"
+                f"{retry_approach}\n"
+                "Please adapt your method to follow this alternate approach and avoid previous pitfalls.\n"
             )
 
         prompt = ChatPromptTemplate.from_messages([
@@ -146,6 +153,7 @@ class BaseSpecialistAgent(ABC):
                 output=final_content,
                 tool_calls=executed_tool_calls,
                 error=None,
+                approach_used=retry_approach or "standard",
             )
         except Exception as e:
             err_msg = str(e) if str(e) else type(e).__name__
@@ -156,4 +164,5 @@ class BaseSpecialistAgent(ABC):
                 output=None,
                 tool_calls=[],
                 error=f"Specialist [{self.name}] failed: {err_msg}",
+                approach_used=retry_approach or "standard",
             )

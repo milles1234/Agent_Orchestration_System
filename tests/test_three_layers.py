@@ -393,11 +393,14 @@ def test_reviewer_evaluation_rules():
 
 
 # ============================================================================
-# 5. Integration Test: Full Graph Execution
+# 5. Integration Test: Full Graph Execution & Conditional Edges
 # ============================================================================
 
 def test_end_to_end_graph_execution():
-    """Verify that the LangGraph workflow runs end-to-end across all three layers."""
+    """Verify that the LangGraph workflow runs end-to-end across all lifecycle stages:
+
+    task intake -> planning -> specialist execution -> review -> synthesis -> delivery
+    """
     mock_llm = DummyMockLLM(
         custom_response="Detailed findings and technical specifications thoroughly verified against criteria."
     )
@@ -419,3 +422,138 @@ def test_end_to_end_graph_execution():
     assert result["review_status"] == "approved"
     assert result["execution_plan"] is not None
     assert result["execution_plan"].current_task_index == len(result["execution_plan"].tasks)
+
+    # Verify lifecycle stages reached delivery
+    assert result["execution_stage"] == "delivered"
+    assert result["delivery_payload"] is not None
+    assert result["delivery_payload"]["status"] == "delivered"
+    assert result["delivery_payload"]["completed_subtasks"] > 0
+
+
+def test_conditional_edge_specialist_failure_retry_different_approach():
+    """Requirement 2: If a specialist fails, retry with a different approach."""
+    attempt_counter = {"count": 0}
+
+    class FailingThenRecoveringSpecialist(ResearchSpecialist):
+        def execute(self, subtask_description, inputs, subtask_id="", reviewer_feedback=None, retry_approach=None):
+            attempt_counter["count"] += 1
+            if attempt_counter["count"] == 1:
+                # First attempt fails
+                return SpecialistOutput(
+                    subtask_id=subtask_id,
+                    specialist_type="researcher",
+                    status="error",
+                    output=None,
+                    error="Network timeout accessing external datasource",
+                )
+            # Second attempt receives different approach and succeeds
+            return SpecialistOutput(
+                subtask_id=subtask_id,
+                specialist_type="researcher",
+                status="success",
+                output=f"Successfully executed using alternative approach: {retry_approach}",
+                approach_used=retry_approach,
+            )
+
+    mock_llm = DummyMockLLM(custom_response="Valid analysis output.")
+    tools = {"researcher": []}
+
+    # We patch researchers dictionary inside build_orchestrator_graph or invoke with custom tools
+    app = build_orchestrator_graph(
+        supervisor_llm=mock_llm,
+        specialist_llm=mock_llm,
+        reviewer_llm=mock_llm,
+    )
+
+    # Test retry mechanism in state
+    state = AgentState(
+        task_id="retry_approach_task",
+        user_request="Research quantum error mitigation",
+    )
+
+    # Plan with 1 research task
+    plan = ExecutionPlan(
+        tasks=[
+            SubTask(
+                id="subtask_1",
+                description="Research quantum error mitigation",
+                assigned_specialist="researcher",
+                expected_output_format="text",
+                estimated_complexity="medium",
+            )
+        ],
+        current_task_index=0,
+    )
+    state.execution_plan = plan
+    state.current_subtask_id = "subtask_1"
+    state.current_specialist_output = SpecialistOutput(
+        subtask_id="subtask_1",
+        specialist_type="researcher",
+        status="error",
+        error="Initial execution failure",
+    )
+
+    from backend.src.agents.graph import route_after_specialist_execution
+    route = route_after_specialist_execution(state)
+    assert route == "retry_with_different_approach"
+
+
+def test_conditional_edge_reviewer_rejection_routes_back_with_feedback():
+    """Requirement 3: If reviewer rejects output, route back to specialist with feedback."""
+    plan = ExecutionPlan(
+        tasks=[
+            SubTask(
+                id="subtask_1",
+                description="Draft report on AI safety",
+                assigned_specialist="writer",
+                expected_output_format="markdown",
+                estimated_complexity="medium",
+            )
+        ],
+        current_task_index=0,
+    )
+    state = AgentState(
+        task_id="rejection_feedback_task",
+        user_request="Draft report on AI safety",
+        execution_plan=plan,
+        current_subtask_id="subtask_1",
+        review_status="rejected",
+        review_feedback="The output lacks empirical risk evaluation metrics. Include concrete risk tables.",
+        confidence_score=0.8,
+        retry_counts={"subtask_1": 0},
+        max_retries=2,
+    )
+
+    from backend.src.agents.graph import route_after_review
+    route = route_after_review(state)
+    assert route == "retry_with_feedback"
+
+
+def test_conditional_edge_low_confidence_escalation():
+    """Requirement 4: If confidence is low, route to human escalation."""
+    plan = ExecutionPlan(
+        tasks=[
+            SubTask(
+                id="subtask_1",
+                description="Analyze financial compliance risks",
+                assigned_specialist="analyst",
+                expected_output_format="json",
+                estimated_complexity="high",
+            )
+        ],
+        current_task_index=0,
+    )
+    state = AgentState(
+        task_id="low_conf_task",
+        user_request="Analyze financial compliance risks",
+        execution_plan=plan,
+        current_subtask_id="subtask_1",
+        review_status="approved",
+        confidence_score=0.45,  # Below default min_confidence_threshold of 0.60
+        min_confidence_threshold=0.60,
+    )
+
+    from backend.src.agents.graph import route_after_review
+    route = route_after_review(state)
+    assert route == "human_escalation"
+
