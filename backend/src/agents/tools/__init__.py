@@ -31,6 +31,15 @@ from backend.src.agents.tools.core_tools import (
     execute_api_call,
     ApiCallInput,
     ApiCallOutput,
+    execute_store_intermediate_result,
+    StoreIntermediateResultInput,
+    StoreIntermediateResultOutput,
+    execute_read_intermediate_result,
+    ReadIntermediateResultInput,
+    ReadIntermediateResultOutput,
+    execute_get_shared_working_memory,
+    SharedWorkingMemoryInput,
+    SharedWorkingMemoryOutput,
 )
 from backend.src.agents.tools.research_tools import get_research_tools, web_search, fetch_document, cite_source
 from backend.src.agents.tools.data_tools import get_data_tools, calculate_statistics, query_dataset, aggregate_data
@@ -109,6 +118,40 @@ def initialize_default_registry(registry: ToolRegistry) -> None:
         rate_limit_per_minute=45,
         allowed_specialists=["researcher", "coder", "analyst"],
         tags=["api", "http", "network"],
+    )
+
+    # 6. Working Memory Tools (Shared Task Memory)
+    registry.register(
+        name="store_intermediate_result",
+        description="Store intermediate scratchpad findings or calculation in Redis working memory for other agents.",
+        func=execute_store_intermediate_result,
+        args_schema=StoreIntermediateResultInput,
+        output_schema=StoreIntermediateResultOutput,
+        rate_limit_per_minute=120,
+        allowed_specialists=["researcher", "coder", "analyst", "writer"],
+        tags=["memory", "scratchpad", "working_memory"],
+    )
+
+    registry.register(
+        name="read_intermediate_result",
+        description="Read an intermediate result or scratchpad entry stored by another specialist agent.",
+        func=execute_read_intermediate_result,
+        args_schema=ReadIntermediateResultInput,
+        output_schema=ReadIntermediateResultOutput,
+        rate_limit_per_minute=120,
+        allowed_specialists=["researcher", "coder", "analyst", "writer"],
+        tags=["memory", "scratchpad", "working_memory"],
+    )
+
+    registry.register(
+        name="get_shared_working_memory",
+        description="Retrieve an overview of shared task memory (completed deliverables, scratchpad, error logs).",
+        func=execute_get_shared_working_memory,
+        args_schema=SharedWorkingMemoryInput,
+        output_schema=SharedWorkingMemoryOutput,
+        rate_limit_per_minute=60,
+        allowed_specialists=["researcher", "coder", "analyst", "writer"],
+        tags=["memory", "scratchpad", "working_memory"],
     )
 
     # Register domain utility tools as well

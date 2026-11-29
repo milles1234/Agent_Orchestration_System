@@ -39,6 +39,7 @@ from backend.src.agents.specialist.data_analyst import DataAnalystSpecialist
 from backend.src.agents.specialist.writer import WriterSpecialist
 from backend.src.agents.specialist.coder import CoderSpecialist
 from backend.src.agents.reviewer.evaluator import ReviewerEvaluator
+from backend.src.memory import get_working_memory_for_task, clear_task_working_memory
 
 
 # ============================================================================
@@ -190,7 +191,7 @@ def build_orchestrator_graph(
     # 1. Task Intake Node
     # ========================================================================
     def task_intake_node(state: AgentState) -> Dict[str, Any]:
-        """Task Intake: Ingests the initial request, assigns task tracking ID, and validates input schema."""
+        """Task Intake: Ingests the initial request, assigns task tracking ID, initializes working memory, and validates input schema."""
         t_id = state.task_id or f"task_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
 
         intake_input = TaskIntakeInput(
@@ -206,6 +207,13 @@ def build_orchestrator_graph(
             status="intake_completed",
         )
 
+        # Initialize shared short-term working memory scoped to this task in Redis
+        try:
+            working_mem = get_working_memory_for_task(t_id)
+            working_mem.initialize(metadata={"session_id": state.session_id})
+        except Exception:
+            pass
+
         return {
             "task_id": t_id,
             "execution_stage": "planning",
@@ -215,7 +223,7 @@ def build_orchestrator_graph(
     # 2. Planning Node (Supervisor)
     # ========================================================================
     def supervisor_planning_node(state: AgentState) -> Dict[str, Any]:
-        """Planning: Supervisor decomposes complex task into an ordered execution plan."""
+        """Planning: Supervisor decomposes complex task into an ordered execution plan and persists to working memory."""
         _ = SupervisorInput(
             task_id=state.task_id or "task_0",
             user_request=state.user_request,
@@ -224,6 +232,14 @@ def build_orchestrator_graph(
 
         supervisor_output: SupervisorOutput = supervisor.plan_task(state)
         plan = supervisor_output.execution_plan
+
+        # Store execution plan in shared working memory for all agents to inspect
+        try:
+            if plan and state.task_id:
+                working_mem = get_working_memory_for_task(state.task_id)
+                working_mem.set_execution_plan(plan)
+        except Exception:
+            pass
 
         # Identify if any subtasks can run in parallel at the start
         first_batch = _detect_parallel_batch(plan, 0) if plan and plan.tasks else []
@@ -285,6 +301,13 @@ def build_orchestrator_graph(
             updated_outputs = dict(state.specialist_outputs)
             if result.status == "success":
                 updated_outputs[current_task.id] = result.output
+                # Save completed output into shared task working memory in Redis
+                try:
+                    if state.task_id:
+                        working_mem = get_working_memory_for_task(state.task_id)
+                        working_mem.set_subtask_output(current_task.id, result.output)
+                except Exception:
+                    pass
 
             return {
                 "current_subtask_id": current_task.id,
@@ -337,6 +360,12 @@ def build_orchestrator_graph(
             last_result = res
             if res.status == "success":
                 updated_outputs[res.subtask_id] = res.output
+                try:
+                    if state.task_id:
+                        working_mem = get_working_memory_for_task(state.task_id)
+                        working_mem.set_subtask_output(res.subtask_id, res.output)
+                except Exception:
+                    pass
 
         return {
             "current_specialist_output": last_result,
@@ -369,11 +398,20 @@ def build_orchestrator_graph(
         new_approaches = dict(state.retry_approaches)
         new_approaches[current_task.id] = chosen_approach
 
-        error_updates = list(state.error_log)
-        error_updates.append(
+        err_msg = (
             f"Specialist [{current_task.assigned_specialist}] failed on {current_task.id} (attempt {retries}). "
             f"Retrying with alternate approach: {chosen_approach}"
         )
+        error_updates = list(state.error_log)
+        error_updates.append(err_msg)
+
+        # Log error in shared working memory
+        try:
+            if state.task_id:
+                working_mem = get_working_memory_for_task(state.task_id)
+                working_mem.add_error_log(err_msg)
+        except Exception:
+            pass
 
         return {
             "retry_counts": new_retries,
@@ -395,11 +433,20 @@ def build_orchestrator_graph(
         new_retries = dict(state.retry_counts)
         new_retries[current_task.id] = retries
 
-        error_updates = list(state.error_log)
-        error_updates.append(
+        err_msg = (
             f"Subtask {current_task.id} rejected by Reviewer (attempt {retries}). "
             f"Feedback provided: {state.review_feedback}"
         )
+        error_updates = list(state.error_log)
+        error_updates.append(err_msg)
+
+        # Log rejection in shared working memory
+        try:
+            if state.task_id:
+                working_mem = get_working_memory_for_task(state.task_id)
+                working_mem.add_error_log(err_msg)
+        except Exception:
+            pass
 
         return {
             "retry_counts": new_retries,
@@ -442,6 +489,15 @@ def build_orchestrator_graph(
         current_task = plan.tasks[plan.current_task_index]
         current_task.status = "completed"
         current_task.result = state.specialist_outputs.get(current_task.id)
+
+        # Synchronize completed subtask deliverable with shared task working memory in Redis
+        try:
+            if state.task_id:
+                working_mem = get_working_memory_for_task(state.task_id)
+                working_mem.set_subtask_output(current_task.id, current_task.result)
+        except Exception:
+            pass
+
         plan.current_task_index += 1
 
         next_subtask_id = (
@@ -486,6 +542,13 @@ def build_orchestrator_graph(
             summary=f"Successfully delivered task {state.task_id} with {completed_tasks}/{total_tasks} subtasks verified.",
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
+
+        # Clear short-term working memory in Redis upon task completion as specified in SKILL.md
+        try:
+            if state.task_id:
+                clear_task_working_memory(state.task_id)
+        except Exception:
+            pass
 
         return {
             "delivery_payload": delivery_out.model_dump(),

@@ -494,3 +494,96 @@ def execute_api_call(
             headers={},
             error=f"{type(exc).__name__}: {str(exc)}",
         ).model_dump()
+
+
+# ============================================================================
+# 6. Working Memory Tools (Short-Term Shared Task Memory)
+# ============================================================================
+
+class StoreIntermediateResultInput(BaseModel):
+    task_id: str = Field(description="The active task ID scoping this working memory.")
+    key: str = Field(description="Variable or identifier name for the intermediate result.")
+    value: Any = Field(description="Data, findings, or scratchpad calculation to persist for other agents.")
+
+
+class StoreIntermediateResultOutput(BaseModel):
+    success: bool
+    key: str
+    message: str
+
+
+def execute_store_intermediate_result(task_id: str, key: str, value: Any) -> Dict[str, Any]:
+    """Store an intermediate calculation or finding in Redis working memory for other agents to read."""
+    from backend.src.memory import get_working_memory_for_task
+    try:
+        mem = get_working_memory_for_task(task_id)
+        mem.set_intermediate_result(key=key, value=value)
+        return StoreIntermediateResultOutput(
+            success=True,
+            key=key,
+            message=f"Intermediate result '{key}' stored in working memory for task '{task_id}'.",
+        ).model_dump()
+    except Exception as exc:
+        return StoreIntermediateResultOutput(
+            success=False,
+            key=key,
+            message=f"Failed to store intermediate result: {exc}",
+        ).model_dump()
+
+
+class ReadIntermediateResultInput(BaseModel):
+    task_id: str = Field(description="The active task ID scoping this working memory.")
+    key: str = Field(description="Identifier name of the intermediate result to retrieve.")
+
+
+class ReadIntermediateResultOutput(BaseModel):
+    found: bool
+    key: str
+    value: Any
+
+
+def execute_read_intermediate_result(task_id: str, key: str) -> Dict[str, Any]:
+    """Read an intermediate result or scratchpad entry stored by another specialist agent."""
+    from backend.src.memory import get_working_memory_for_task
+    try:
+        mem = get_working_memory_for_task(task_id)
+        val = mem.get_intermediate_result(key)
+        return ReadIntermediateResultOutput(
+            found=val is not None,
+            key=key,
+            value=val,
+        ).model_dump()
+    except Exception:
+        return ReadIntermediateResultOutput(
+            found=False,
+            key=key,
+            value=None,
+        ).model_dump()
+
+
+class SharedWorkingMemoryInput(BaseModel):
+    task_id: str = Field(description="The active task ID to inspect shared working memory for.")
+
+
+class SharedWorkingMemoryOutput(BaseModel):
+    task_id: str
+    completed_subtasks: Dict[str, Any] = Field(default_factory=dict)
+    intermediate_results: Dict[str, Any] = Field(default_factory=dict)
+    error_logs: List[str] = Field(default_factory=list)
+
+
+def execute_get_shared_working_memory(task_id: str) -> Dict[str, Any]:
+    """Retrieve an overview of shared working memory (subtask deliverables, scratchpad, error logs)."""
+    from backend.src.memory import get_working_memory_for_task
+    try:
+        mem = get_working_memory_for_task(task_id)
+        snap = mem.get_snapshot()
+        return SharedWorkingMemoryOutput(
+            task_id=task_id,
+            completed_subtasks=snap.completed_subtask_outputs,
+            intermediate_results=snap.intermediate_results,
+            error_logs=snap.error_logs,
+        ).model_dump()
+    except Exception:
+        return SharedWorkingMemoryOutput(task_id=task_id).model_dump()
+

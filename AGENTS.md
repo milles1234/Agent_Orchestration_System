@@ -103,13 +103,21 @@ agent-orchestration/
 │           │   └── evaluator.py         # ReviewerEvaluator
 │           └── tools/                   # Domain-specific tools
 │               ├── __init__.py          # Tool registry and get_default_tools_for_specialist()
+│               ├── core_tools.py        # Core 5 tools: web_search, file_read/write, code_exec, db_query, api_call
+│               ├── registry.py          # Central ToolRegistry, rate limiting, and execution audit logging
 │               ├── research_tools.py    # web_search, fetch_document, cite_source
 │               ├── data_tools.py        # calculate_statistics, query_dataset, aggregate_data
 │               ├── writing_tools.py     # format_markdown_report, proofread_text, summarize_text
 │               └── coding_tools.py      # execute_python_code, validate_syntax
+│       └── memory/                      # Short-term working memory backed by Redis
+│           ├── __init__.py              # get_working_memory_for_task, clear_task_working_memory
+│           ├── working_memory.py        # RedisWorkingMemory, WorkingMemorySnapshot
+│           └── redis_client.py          # Redis connection & InMemoryRedisFallback
 ├── tests/
 │   ├── conftest.py                      # Root path configuration for pytest
-│   └── test_three_layers.py             # Unit and integration test suite
+│   ├── test_three_layers.py             # Unit and integration test suite
+│   ├── test_tool_registry.py            # Tool registry, schemas, rate limit, and log tests
+│   └── test_working_memory.py           # Short-term Redis working memory test suite
 └── pyproject.toml                       # Dependencies and pytest configuration
 ```
 
